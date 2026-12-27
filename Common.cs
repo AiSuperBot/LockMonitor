@@ -10,8 +10,8 @@ using Microsoft.Win32;
 
 // shown in each file's Properties > Details; the agent also logs it at every start
 [assembly: AssemblyProduct("LockMonitor")]
-[assembly: AssemblyVersion("0.2.13")]
-[assembly: AssemblyFileVersion("0.2.13")]
+[assembly: AssemblyVersion("0.2.14")]
+[assembly: AssemblyFileVersion("0.2.14")]
 
 public static class Common {
     [DllImport("wtsapi32.dll")] static extern bool WTSQuerySessionInformation(IntPtr server, int session, int infoClass, out IntPtr buf, out int bytes);
@@ -91,10 +91,11 @@ public static class Common {
         string[] h = Parse(note, out lo, out hi, out id);
         off = OffDesktop(lo, hi, id);
         if (off != null || h.Length < 5 || h[4].Length == 0) return h;
-        uint np; byte[] paths = Paths(1, out np); HashSet<long> tried = new HashSet<long>();
+        uint np; byte[] paths = Paths(1, out np); List<long> tried = new List<long>();   // a handful; a HashSet would load a library of its own
         for (int i = 0; i < np; i++) {   // every adapter shows up in the list of all paths, even when its screen itself is hidden from it
             long luid = BitConverter.ToInt64(paths, 72 * i);
-            if (!tried.Add(luid)) continue;
+            if (tried.Contains(luid)) continue;
+            tried.Add(luid);
             if (MonitorPath((uint)luid, (int)(luid >> 32), id) == h[4]) { lo = (uint)luid; hi = (int)(luid >> 32); off = OffDesktop(lo, hi, id); break; }
         }
         return h;
@@ -116,6 +117,17 @@ public static class Common {
     }
     // the same for the screen of a "Taken" note, wherever it is now (see Address)
     public static bool? OffDesktop(string note) { uint lo, id; int hi; bool? off; Address(note, out lo, out hi, out id, out off); return off; }
+    // The same, to be asked again and again while a monitor is away, for hours maybe: under the note's own numbers.
+    // Wherever it is now every 30th time only: that search goes through the list of all possible paths, which Microsoft's
+    // documentation calls very expensive to compute. Every third time when Windows knows no graphics adapter of that number
+    // any more (4 = its name): the PC, or the adapter alone, was restarted, and the monitor is found in no other way then
+    // (found in review: it was up to half a minute late).
+    static int asked;
+    public static bool? OffDesktopYet(string note) {
+        uint lo, id; int hi; Parse(note, out lo, out hi, out id);
+        bool? off = OffDesktop(lo, hi, id);
+        return off == null && asked++ % (Ask(4, 276, lo, hi, 0) == null ? 3 : 30) == 0 ? OffDesktop(note) : off;
+    }
     public static string Describe(uint lo, int hi, uint id) {
         uint? f = Specialization(lo, hi, id);
         if (f != null) return "off the desktop: " + Yes(f, 1) + "; can be handed to a program: this monitor " + Yes(f, 2) + ", this Windows " + Yes(f, 4);
@@ -138,7 +150,18 @@ public static class Common {
             return write ? hklm.CreateSubKey(@"SOFTWARE\LockMonitor") : hklm.OpenSubKey(@"SOFTWARE\LockMonitor");
     }
     public static object Note(string name) { using (RegistryKey k = Notes(false)) return k == null ? null : k.GetValue(name); }
-    public static string Taken() { return Note("Taken") as string; }
+    // The note looked at most by far (every 10 ms at the start of a lock, at every look while waiting), so without .NET's
+    // objects for keys: one call that opens the key, reads and closes it. Not a key kept open: deleted and made again (the
+    // setup), it would show no note for ever, and .NET reports that like a note that is not there.
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegGetValue(IntPtr root, string key, string name, int kind, IntPtr type, [Out] char[] text, ref int bytes);
+    [ThreadStatic] static char[] text;
+    public static string Taken() {
+        if (text == null) text = new char[1024];   // several times the longest note
+        int bytes = 2 * text.Length;
+        // HKEY_LOCAL_MACHINE; 2 = a text, which then always ends with a zero; 0x10000 = the 64-bit registry, as in Notes
+        if (RegGetValue(new IntPtr(unchecked((int)0x80000002)), @"SOFTWARE\LockMonitor", "Taken", 0x10002, IntPtr.Zero, text, ref bytes) != 0) return null;
+        return new string(text, 0, Array.IndexOf(text, '\0'));
+    }
     // The parts of a "Taken" note, and its screen's adapter and target as numbers.
     public static string[] Parse(string note, out uint lo, out int hi, out uint id) {
         string[] h = note.Split('|'); lo = uint.Parse(h[0]); hi = int.Parse(h[1]); id = uint.Parse(h[2]); return h;

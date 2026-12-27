@@ -123,9 +123,10 @@ function Reg($name, $exe, $arg, $triggers, $level, $set) {
     $who = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel $level   # Interactive: inside the user's own session
     Register-ScheduledTask -TaskName $name -Force -Action $act -Trigger $triggers -Principal $who -Settings $set | Out-Null
 }
-# priority 5 = a normal one: a task's default (7) gives way to every busy app, and the take and the pictures should not wait
-$short = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances Queue -Priority 5
-$long = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5
+# priority 4 = a normal one: a task's default (7) gives way to every busy app, and the take and the pictures should not
+# wait. Not 5 or 6: just as normal for the processor, but Windows takes such a program's memory away before that of others
+$short = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances Queue -Priority 4
+$long = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4
 # At every unlock too: Windows does not restart an agent that died (measured), so each unlock starts it if it is not
 # running; while it is running, the extra start is ignored.
 Reg 'LockMonitor-Agent' $agent $(if ($TestFrames) { "-frames `"$TestFrames`"" }) @($logon, (OnState 8)) 'Limited' $long
@@ -198,6 +199,7 @@ if ($verdict -match 'is on the screen') { "Test passed: $why. That screen is the
 elseif (-not $taken -and $why -match 'nothing to keep') {
     "Not tested: $why. It stays set up; run this again when all screens are connected, to have it tested."
 } else {
+    if ($taken) { Start-Sleep 5 }   # the agent is still putting the screen's windows back, for up to 4 s: stopped at once, it left them a little too small (found in review)
     Uninstall
     "Test FAILED: $($why.TrimEnd('.'))."
     if ($why -match 'TargetAccessDenied') { 'Windows refuses to hand the screen to a program. Windows Home and Pro do that; it takes the Enterprise, Pro for Workstations or IoT Enterprise edition.' }
