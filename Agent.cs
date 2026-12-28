@@ -338,7 +338,10 @@ public static class Pix {
     [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr process);
 
     // ---- windows: finding them and getting their live picture ----
-    [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int l, t, r, b; public bool Is(RECT o) { return l == o.l && t == o.t && r == o.r && b == o.b; } }
+    [StructLayout(LayoutKind.Sequential)] internal struct RECT {
+        public int l, t, r, b; public bool Is(RECT o) { return l == o.l && t == o.t && r == o.r && b == o.b; }
+        public bool Meets(RECT o) { return l < o.r && o.l < r && t < o.b && o.t < b; }
+    }
     delegate bool EnumProc(IntPtr h, IntPtr p);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
@@ -411,10 +414,11 @@ public static class Pix {
         // last looked at, and how many times in a row that was still the same
         internal bool shown, fresh; internal ulong look; internal int same;
         internal bool stale;   // was moved, resized or on no screen: to draw all of itself again once that is over (see Redraw)
-        // for PutBack: nothing left to ask; was in its place; the user has moved or sized it, and what it was when they took it;
-        // asked for and not there yet: 1 its place and size, 3 maximized; for Restack: its place among all windows from the top,
-        // and the window right above it, now and when it was asked to another place
-        internal bool done, home, hands, asked; internal RECT grip; internal int due, z; internal IntPtr over, was;
+        // for PutBack: nothing left to ask; was in its place; the user has moved or sized it, and what it was when they took it,
+        // or in the latest round in which it waited to be maximized (been); asked for and not there yet: 1 its place and size,
+        // 3 maximized; for Restack: its place among all windows from the top, and the window right above it, now and when it was
+        // asked to another place
+        internal bool done, home, hands, asked; internal RECT grip, been; internal int due, z; internal IntPtr over, was;
         // drawn pixel for pixel: its visible part is exactly the size of its place in the picture
         internal bool Exact { get { return seen.r - seen.l == bw && seen.b - seen.t == bh; } }
         // its visible part has the noted size (as of the last Outline)
@@ -647,14 +651,15 @@ public static class Pix {
     // within that: it may have taken whole lines and columns only (a terminal), or moved to stay at the screen's edge. One
     // elsewhere on a screen, or in the user's hands meanwhile, gets its size where it is, if it has not been sized since; the
     // one that they are moving right now once they let go of it (see Grow), as the move may go on with the size it began with.
-    // again: in a later round, only a maximized one whose screen has other room by now. One that was out of sight just when the
-    // taskbar came there, as its app was late, is not fitted beside it by Windows, and lay under it for good (simulated).
+    // again: in a later round, only a maximized one whose screen has other room by now (one that the user has sent to another
+    // screen has not). Out of sight just when the taskbar came there, as its app was late, it is not fitted beside it by
+    // Windows, and lay under it for good (simulated).
     static void Full(List<Nudged> full, Snap s, IntPtr held, bool again = false) {
         for (int i = 0; i < full.Count; i++) {
             // out of sight just now, as its app has only come to that request: the room it had, not that of the screen next to
             // there (simulated: it ended up on that one)
             Nudged f = full[i]; RECT now, r = f.r, room = MonitorFromWindow(f.h, 0) == IntPtr.Zero ? f.room : Room(f.h); Win w = s.Find(f.h);
-            if (again && (!f.max || room.Is(f.room))) continue;
+            if (again && (!f.max || room.Is(f.room) || !room.Meets(f.room))) continue;
             // un-maximized or taken to another screen by the user meanwhile: nothing to wait for any more (see PutBack's rounds)
             if (w != null && s.OtherScale == 0 && ((f.max && !IsZoomed(f.h)) || (MonitorFromWindow(f.h, 0) != IntPtr.Zero && !On(f.h, s.Device)))) w.due = 0;
             if (IsZoomed(f.h) != f.max || !GetWindowRect(f.h, out now)) continue;
@@ -784,7 +789,11 @@ public static class Pix {
                 // back. Un-maximized for that, it could not be maximized again while its app is in front (simulated)
                 else if (on == IntPtr.Zero && back && max && IsZoomed(w.H) && Grow(w, s)) { w.done = w.stale = true; put++; last = round; }
                 else if (Restore(w, here, back)) { w.done = w.stale = true; put++; last = round; }
-                else if (max && !MayMaximize(w.H)) { waiting++; if (here && round == 0) Grow(w, s); }   // its full size at least: it may stay so
+                else if (max && !MayMaximize(w.H)) {
+                    waiting++; if (here && round == 0) Grow(w, s);   // its full size at least: it may stay so
+                    // its app is only getting to what it was asked before, which may bring it to the top (simulated)
+                    RECT now; if (here && GetWindowRect(w.H, out now) && !now.Is(w.been)) { w.been = now; last = round; }
+                }
             }
             foreach (Win w in s.Wins) {   // not done before all are there: the next note is of these windows
                 bool due = w.due != 0; if (full != null || Arrived(w, back ? s : null)) { if (due && w.due == 0) last = round; continue; }
