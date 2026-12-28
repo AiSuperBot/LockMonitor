@@ -400,6 +400,7 @@ public static class Pix {
     // lock but the setup's test.
     public class Snap {
         public string Device; public int Left, Top, W, H, Right, Scale, OtherScale; public List<Win> Wins = new List<Win>(); public bool Check;
+        internal RECT Room;   // all of the screen but its taskbar, when noted
         internal Win Find(IntPtr h) { foreach (Win w in Wins) if (w.H == h) return w; return null; }   // a handful of windows: a list is quicker than a table
         internal int Px(int n) { return n * Math.Max(100, Math.Max(Scale, OtherScale)) / 100; }   // that many pixels at 100%, on the screen scaled most
         internal Snap ForCheck() { Snap c = (Snap)MemberwiseClone(); c.Check = true; return c; }
@@ -408,7 +409,7 @@ public static class Pix {
     // it is right now and where it goes.
     public class Win {
         public IntPtr H; public int X, Y, W, Hgt, Asked; public string Title;
-        internal PLACEMENT place;
+        internal PLACEMENT place; internal RECT full;   // full: its whole outline, when noted
         internal RECT whole, seen; internal int bx, by, bw, bh; internal bool live, minimized; internal long askedAt;
         // for the pictures (see CaptureWindows): it is in the picture; was drawn into it this time; its fingerprint when it was
         // last looked at, and how many times in a row that was still the same
@@ -423,8 +424,9 @@ public static class Pix {
         internal bool Exact { get { return seen.r - seen.l == bw && seen.b - seen.t == bh; } }
         // its visible part has the noted size (as of the last Outline)
         internal bool Sized { get { return seen.r - seen.l == W && seen.b - seen.t == Hgt; } }
-        // with screens of different scaling: its corner is about where it was noted (0 = just there), as of then too
-        internal bool Near(Snap s, out int off) { off = Math.Max(Math.Abs(seen.l - s.Left - X), Math.Abs(seen.t - s.Top - Y)); return s.OtherScale != 0 && off <= s.Px(2 * Less); }
+        // how far its corner is from where it was noted, as of then too; and with screens of different scaling: about there
+        internal int Off(Snap s) { return Math.Max(Math.Abs(seen.l - s.Left - X), Math.Abs(seen.t - s.Top - Y)); }
+        internal bool Near(Snap s, out int off) { off = Off(s); return s.OtherScale != 0 && off <= s.Px(2 * Less); }
         internal bool Meets(int l, int t, int r, int b) { return bx < r && l < bx + bw && by < b && t < by + bh; }   // its place in the picture and this part of it overlap
         // where it is drawn: all of that place, or as much of its middle as it fills with its proportions kept
         internal void Drawn(out int x, out int y, out int w, out int h) {
@@ -479,7 +481,7 @@ public static class Pix {
             int n = Common.Number(m.Value.device); if (n > bestN) { bestN = n; best = m.Key; bm = m.Value; }
         }
         if (best == IntPtr.Zero) return null;
-        Snap s = new Snap(); s.Device = bm.device; s.Left = bm.mon.l; s.Top = bm.mon.t; s.W = bm.mon.r - bm.mon.l; s.H = bm.mon.b - bm.mon.t; s.Right = GetSystemMetrics(76) + GetSystemMetrics(78); s.Scale = scale[best];
+        Snap s = new Snap(); s.Device = bm.device; s.Left = bm.mon.l; s.Top = bm.mon.t; s.W = bm.mon.r - bm.mon.l; s.H = bm.mon.b - bm.mon.t; s.Right = GetSystemMetrics(76) + GetSystemMetrics(78); s.Scale = scale[best]; s.Room = bm.work;
         foreach (int other in scale.Values) if (other != s.Scale && other != 0 && s.Scale != 0) s.OtherScale = other;
         StringBuilder text = new StringBuilder(256);
         EnumWindows((h, p) => {   // cheapest tests first: most of the hundreds of top-level windows fall out on the first line
@@ -489,7 +491,7 @@ public static class Pix {
             if (was != null) { w.whole = was.whole; w.seen = was.seen; }
             if (!Outline(h, ref w.whole, ref w.seen)) return true;
             w.X = w.seen.l - bm.mon.l; w.Y = w.seen.t - bm.mon.t; w.W = w.seen.r - w.seen.l; w.Hgt = w.seen.b - w.seen.t; w.Title = text.ToString();
-            Place(w); s.Wins.Add(w); return true;
+            w.full = w.whole; Place(w); s.Wins.Add(w); return true;
         }, IntPtr.Zero);
         return s;
     }
@@ -592,13 +594,14 @@ public static class Pix {
     // little smaller too, and beside its place: Windows 11 maximized it before its app came to Home's request.
     // One that the user has moved meanwhile gets it where it is now, in each direction that they have not sized it in (exactly
     // Less smaller is not their doing): dragged within the first two seconds, a window lost Less at every unlock (found in
-    // review). Not one that was maximized: as large as the screen it would not fit where they put it. true when asked.
-    internal static bool Grow(Win w, Snap s) {
+    // review). Not one that was maximized: as large as the screen it would not fit where they put it. last: only one that is
+    // smaller by just what this program takes off, both ways (see Fill): any other size may be the user's. true when asked.
+    internal static bool Grow(Win w, Snap s, bool last = false) {
         if (!Outline(w.H, ref w.whole, ref w.seen)) return false;
         int off, dw = w.W - (w.seen.r - w.seen.l), dh = w.Hgt - (w.seen.b - w.seen.t);
         if (w.hands && dw != Less && w.whole.r - w.whole.l != w.grip.r - w.grip.l) dw = 0;
         if (w.hands && dh != Less && w.whole.b - w.whole.t != w.grip.b - w.grip.t) dh = 0;
-        bool max = IsZoomed(w.H), near = w.Near(s, out off) && !w.hands, little = Math.Min(dw, dh) >= 0 && Math.Max(dw, dh) <= s.Px(8 * Less);
+        bool max = IsZoomed(w.H), near = w.Near(s, out off) && !w.hands && !last, little = last ? dw == dh && (dw == Less || dw == Less / 2) : Math.Min(dw, dh) >= 0 && Math.Max(dw, dh) <= s.Px(8 * Less);
         if (w.hands ? !little || dw + dh == 0 || max || w.place.showCmd == 3
             : w.Sized ? !near || off == 0 : max ? !little || w.place.showCmd != 3 : !little && !near) return false;
         if (!(max || near ? Ask(w.H, s.Left + w.X, s.Top + w.Y, w.W, w.Hgt, w.whole, w.seen) : Size(w.H, w.whole, -dw, -dh))) return false;
@@ -788,7 +791,9 @@ public static class Pix {
                 // Windows 11 had maximized it there again before its app came to the request out of sight, and so it is still: just
                 // back. Un-maximized for that, it could not be maximized again while its app is in front (simulated)
                 else if (on == IntPtr.Zero && back && max && IsZoomed(w.H) && Grow(w, s)) { w.done = w.stale = true; put++; last = round; }
-                else if (Restore(w, here, back)) { w.done = w.stale = true; put++; last = round; }
+                // in its place: its corner is. On that screen it may also be where it waited during the lock, as the screens are
+                // arranged now, when its app has not come to Home's request yet: maximized from there it ended beside it (simulated)
+                else if (Restore(w, here && Outline(w.H, ref w.whole, ref w.seen) && w.Off(s) <= s.Px(2 * Less), back)) { w.done = w.stale = true; put++; last = round; }
                 else if (max && !MayMaximize(w.H)) {
                     waiting++; if (here && round == 0) Grow(w, s);   // its full size at least: it may stay so
                     // its app is only getting to what it was asked before, which may bring it to the top (simulated)
@@ -818,11 +823,32 @@ public static class Pix {
             if (sized != null) Full(sized, s, IntPtr.Zero, true);
             RedrawDue(s);
         }
+        if (go && left && back) foreach (Win w in s.Wins) Fill(w, s);
         // they stay on the other screens, unless Windows 11 moves them back when this one returns: every lock from then on
         // arranged them there anew, until it was back (found in review)
         if (!back && !owed) s.Wins.Clear();
         if (put > 0) Agent.Log(back ? "put " + put + " window(s) back on " + s.Device : s.Device + " did not return: " + put + " of its window(s) moved onto another screen");
         if (waiting > 0) Agent.Log(waiting + " window(s) on " + s.Device + " left un-maximized, in their place: maximizing them would have taken the keyboard focus from their own app, which was in front");
+    }
+    // The last request to each one, when all is calm. Its full size, if it is Less smaller after all: the screen left once
+    // more just after its return, and Windows 11 put it back as it was then, which was late (simulated). To one that is
+    // maximized again: the outline it had when noted, and once more its un-maximized place. Both are as they should be already,
+    // unless Windows 11 had maximized it before its app came to what this program had asked, Restore's request among it:
+    // maximized as it was, it took the smaller place that belongs to that and left a strip of the screen free, or it was as
+    // large as the screen once it was un-maximized (simulated). Only on its screen with the same room as then, and only one
+    // that is that little smaller at most, or with screens of different scaling that little beside it too: not one that the
+    // user has made full screen meanwhile. An outline that was not just in the middle of that room is none to go back to: it
+    // was noted while a request was under way (locked again at once).
+    static void Fill(Win w, Snap s) {
+        MONITORINFOEX mi; RECT now, f = w.full;
+        if (w.hands || !IsWindowVisible(w.H) || IsIconic(w.H) || !Info(MonitorFromWindow(w.H, 0), out mi) || mi.device != s.Device) return;
+        if (w.place.showCmd != 3) { Grow(w, s, true); return; }
+        if (!IsZoomed(w.H)) return;
+        if (mi.work.Is(s.Room) && f.l + f.r == s.Room.l + s.Room.r && f.t + f.b == s.Room.t + s.Room.b && GetWindowRect(w.H, out now) && !now.Is(mi.mon)
+            && Math.Min(Math.Min(now.l - f.l, now.t - f.t), Math.Min(f.r - now.r, f.b - now.b)) >= (s.OtherScale == 0 ? 0 : -s.Px(2 * Less))
+            && Math.Max(Math.Max(now.l - f.l, now.t - f.t), Math.Max(f.r - now.r, f.b - now.b)) <= s.Px(8 * Less))
+            SetWindowPos(w.H, IntPtr.Zero, f.l, f.t, f.r - f.l, f.b - f.t, 0x4000 | 0x4 | 0x10);
+        Record(w);
     }
     // Has a window done what PutBack asked of it? Then it draws itself again. Seen from outside, not asked: an app that does
     // not answer holds nothing up. s: with the screen it is to be on (it may have its size, or be maximized, on another one
@@ -953,8 +979,8 @@ public static class Pix {
         PLACEMENT p = w.place, now = new PLACEMENT(); p.flags = 4; now.length = p.length;
         if (here && max) {
             if (!may || !GetWindowPlacement(w.H, ref now)) return false;
-            now.flags = 4; now.showCmd = 3; w.due = 3;
-            return SetWindowPlacement(w.H, ref now);
+            now.flags = 4; now.showCmd = 3; if (!SetWindowPlacement(w.H, ref now)) return false;   // not waited for when Windows refuses (see Move)
+            w.due = 3; return true;
         }
         p.showCmd = 4;
         if (w.due == 0) {   // once: an app that is busy would do it that many times
